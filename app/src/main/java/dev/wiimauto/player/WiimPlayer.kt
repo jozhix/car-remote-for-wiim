@@ -189,8 +189,9 @@ class WiimPlayer(private val connection: WiimConnection) : SimpleBasePlayer(Loop
             val meta = runCatching { connection.api.meta() }.getOrNull()
             val now = System.currentTimeMillis()
             var presets = snapshot.presets
-            if (presets.isEmpty() || now - lastPresetLoad > PRESET_REFRESH_MS) {
-                presets = runCatching { connection.api.presets() }.getOrDefault(presets)
+            // After a reconnect it may be a different WiiM, so its presets are read again.
+            if (presets.isEmpty() || !snapshot.reachable || now - lastPresetLoad > PRESET_REFRESH_MS) {
+                presets = stablePresets(presets, runCatching { connection.api.presets() }.getOrDefault(presets))
                 lastPresetLoad = now
             }
             val before = snapshot
@@ -365,10 +366,19 @@ class WiimPlayer(private val connection: WiimConnection) : SimpleBasePlayer(Loop
         if (!current.reachable) {
             val secondsLeft = (searchUntil - SystemClock.elapsedRealtime() + 999) / 1000
             return MediaMetadata.Builder()
-                .setTitle(if (secondsLeft > 0) "Connecting to WiiM... $secondsLeft s" else "WiiM not found")
+                .setTitle(
+                    when {
+                        secondsLeft > 0 -> "Connecting to WiiM... $secondsLeft s"
+                        connection.isRefused -> "WiiM not answering"
+                        else -> "WiiM not found"
+                    },
+                )
                 .setArtist(
-                    if (secondsLeft > 0) "Waiting for it to join the hotspot"
-                    else "Check the hotspot, then press play to search again",
+                    when {
+                        secondsLeft > 0 -> "Waiting for it to join the hotspot"
+                        connection.isRefused -> "Unplug its power for 10 s, then plug it back in"
+                        else -> "If it shows on the hotspot, replug its power for 10 s"
+                    },
                 )
                 .setAlbumTitle(connection.host)
                 .setIsBrowsable(false)
@@ -420,17 +430,23 @@ class WiimPlayer(private val connection: WiimConnection) : SimpleBasePlayer(Loop
             startConnecting()
             return Futures.immediateVoidFuture()
         }
+        if (playWhenReady && snapshot.status?.isIdle == true) {
+            val last = lastPreset
+            startPreset(snapshot.presets, last)?.let { preset ->
+                DebugLog.log("control", "play from idle, last preset $last")
+                // Also remembers the preset. Stations without a name can't be recognised later, so next would
+                // otherwise start again at the first one.
+                return playPreset(preset)
+            }
+        }
         // During Spotify Connect the Spotify app is the remote, so don't take audio focus from it.
         if (playWhenReady && !isTrackSource(snapshot)) onUserPlayback?.invoke()
         return command {
-            DebugLog.log("control", if (playWhenReady) "play" else "pause")
-            if (!playWhenReady) {
-                connection.api.pause()
-            } else {
-                val preset = lastPreset ?: snapshot.presets.firstOrNull()?.number
-                if (snapshot.status?.isIdle == true && preset != null) connection.api.playPreset(preset)
-                else connection.api.resume()
-            }
+            DebugLog.log(
+                "control",
+                if (playWhenReady) "play, state ${snapshot.status?.status}, last preset $lastPreset" else "pause",
+            )
+            if (playWhenReady) connection.api.resume() else connection.api.pause()
         }
     }
 
@@ -455,12 +471,13 @@ class WiimPlayer(private val connection: WiimConnection) : SimpleBasePlayer(Loop
     private fun stepPreset(current: Snapshot, direction: Int): ListenableFuture<*> {
         val presets = current.presets
         if (presets.isEmpty()) return Futures.immediateVoidFuture()
-        val index = matchPreset(current)
-        val target = if (index < 0) {
-            if (direction > 0) 0 else presets.lastIndex
-        } else {
-            (index + direction + presets.size) % presets.size
-        }
+        val matched = matchPreset(current)
+        val target = stepPresetIndex(presets, matched, lastPreset, direction)
+        DebugLog.log(
+            "control",
+            "step $direction from ${presets.getOrNull(matched)?.number ?: "unknown"}, last preset $lastPreset, " +
+                "state ${current.status?.status}, source ${current.status?.vendor}",
+        )
         return playPreset(presets[target].number)
     }
 

@@ -33,6 +33,25 @@ fun pickDevice(
         ?: found.filter { it.second.uuid in known }.singleOrNull()?.first
 }
 
+const val FAILURE_REFUSED = "refused"
+
+/**
+ * Names why a connection failed. "refused" means a device answered at that IP but its control
+ * service is not running. Android keeps the real reason in the exception's cause.
+ */
+fun connectionFailureLabel(error: Throwable): String {
+    val text = generateSequence(error) { it.cause }.take(6)
+        .joinToString(" ") { "${it.javaClass.simpleName} ${it.message.orEmpty()}" }
+    return when {
+        "ECONNREFUSED" in text || "Connection refused" in text -> FAILURE_REFUSED
+        "EHOSTUNREACH" in text || "No route to host" in text -> "no route to device"
+        "ENETUNREACH" in text || "Network is unreachable" in text -> "network unreachable"
+        "SocketTimeout" in text -> "timeout"
+        "SSL" in text -> "TLS failed"
+        else -> error.javaClass.simpleName
+    }
+}
+
 /** The documented hardware outputs. Not every model has all of them. */
 enum class AudioOutput(val code: Int, val label: String) {
     OPTICAL(1, "Optical"),
@@ -79,6 +98,34 @@ fun matchPresetIndex(
         ?: sameSource.singleOrNull()
         ?: sameSource.firstOrNull { presets[it].number == lastPreset }
         ?: -1
+}
+
+/**
+ * The preset that next/previous should play. When the playing preset can't be recognised, for example
+ * right after start-up, it steps from the last played preset instead of starting again at the first.
+ */
+fun stepPresetIndex(presets: List<Preset>, matched: Int, lastPreset: Int?, direction: Int): Int {
+    if (presets.isEmpty()) return -1
+    val from = if (matched >= 0) matched else presets.indexOfFirst { it.number == lastPreset }
+    return when {
+        from >= 0 -> (from + direction + presets.size) % presets.size
+        direction > 0 -> 0
+        else -> presets.lastIndex
+    }
+}
+
+/** The preset to start when nothing is loaded: the last played one, or the first if there is none. */
+fun startPreset(presets: List<Preset>, lastPreset: Int?): Int? =
+    lastPreset?.takeIf { last -> presets.isEmpty() || presets.any { it.number == last } }
+        ?: presets.firstOrNull()?.number
+
+/**
+ * Keeps the current list unless a preset really changed. A stalled WiiM can return an empty list and
+ * artwork addresses can change, and either would rebuild the Android Auto queue and scroll it.
+ */
+fun stablePresets(current: List<Preset>, fresh: List<Preset>): List<Preset> {
+    fun identity(list: List<Preset>) = list.map { Triple(it.number, it.name, it.source) }
+    return if (fresh.isEmpty() || identity(fresh) == identity(current)) current else fresh
 }
 
 data class PlayerStatus(

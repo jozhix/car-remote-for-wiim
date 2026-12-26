@@ -28,9 +28,16 @@ object DebugLog {
     private var lastPruneDay = ""
     private val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
+    /** The installed app's version, read at startup so it always matches the build. */
+    var version = "unknown"
+        private set
+
     @Synchronized
     fun init(context: Context) {
         directory = context.filesDir
+        version = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "unknown"
         prune(Date())
     }
 
@@ -78,7 +85,7 @@ object DebugLog {
         val body = logFiles()
             .joinToString("") { it.readText() }
             .takeLast(MAX_SHARE_CHARS)
-        return "Car Remote for WiiM ${BuildConfigInfo.version}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}\n" +
+        return "Car Remote for WiiM $version, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}\n" +
             "Interfaces: ${interfaces()}\n\n$body"
     }
 
@@ -92,16 +99,12 @@ object DebugLog {
     }.getOrDefault("unavailable")
 }
 
-private object BuildConfigInfo {
-    const val version = "0.1.0"
-}
-
 class WiimApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
         DebugLog.init(this)
-        DebugLog.log("app", "started, interfaces: ${DebugLog.interfaces()}")
+        DebugLog.log("app", "started ${DebugLog.version}, interfaces: ${DebugLog.interfaces()}")
 
         val fallback = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->

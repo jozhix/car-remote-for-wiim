@@ -94,6 +94,9 @@ class WiimMediaService : MediaLibraryService() {
         })
         session = MediaLibrarySession.Builder(this, LiveMetadataPlayer(player), LibraryCallback())
             .setMediaButtonPreferences(volumeButtons)
+            // Otherwise Media3 sends the position every 3 s while playing. Radio is always at 0, and
+            // Android Auto treats the return to 0 as a jump and scrolls its queue again.
+            .setPeriodicPositionUpdateEnabled(false)
             .build()
         carType = CarConnection(this).type
         carType.observeForever(carObserver)

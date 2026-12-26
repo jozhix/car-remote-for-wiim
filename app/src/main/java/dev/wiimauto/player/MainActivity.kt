@@ -500,7 +500,11 @@ class MainActivity : Activity() {
             loadArt(currentMeta?.artUrl.orEmpty(), artView)
         } else {
             titleText.text = "WiiM not connected"
-            artistText.text = "Tap Find WiiM to search this network."
+            artistText.text = if (connection.isRefused) {
+                "It is on the network but not answering. Unplug its power for 10 s, then plug it back in."
+            } else {
+                "Tap Find WiiM. If it shows on the hotspot, replug its power for 10 s."
+            }
             stationText.text = ""
         }
 
@@ -597,15 +601,12 @@ class MainActivity : Activity() {
 
     private fun playPause() {
         val current = status
-        val preset = lastPreset ?: presets.firstOrNull()?.number
         DebugLog.log("phone", if (current?.isPlaying == true) "pause" else "play")
-        command {
-            when {
-                current?.isPlaying == true -> connection.api.pause()
-                current?.isIdle == true && preset != null -> connection.api.playPreset(preset)
-                else -> connection.api.resume()
-            }
+        if (current?.isIdle == true) {
+            // Goes through playPreset so the preset is remembered for next and previous.
+            startPreset(presets, lastPreset)?.let { return playPreset(it) }
         }
+        command { if (current?.isPlaying == true) connection.api.pause() else connection.api.resume() }
     }
 
     /** Matches the steering wheel: tracks when the source has them, otherwise presets. */
@@ -616,12 +617,7 @@ class MainActivity : Activity() {
             return
         }
         if (presets.isEmpty()) return
-        val index = activePresetIndex()
-        val target = when {
-            index >= 0 -> (index + direction + presets.size) % presets.size
-            direction > 0 -> 0
-            else -> presets.lastIndex
-        }
+        val target = stepPresetIndex(presets, activePresetIndex(), lastPreset, direction)
         playPreset(presets[target].number)
     }
 

@@ -2,6 +2,7 @@ package dev.wiimauto.player
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -40,17 +41,39 @@ class WiimConnection(context: Context) : WiimTransport {
         get() = prefs.getString(KEY_HOST, DEFAULT_HOST) ?: DEFAULT_HOST
         set(value) {
             if (value != host) {
-                prefs.edit().putString(KEY_HOST, value).remove(KEY_PIN).remove(KEY_UUID).remove(KEY_LAST_PRESET).apply()
+                prefs.edit().putString(KEY_HOST, value).remove(KEY_PIN).remove(KEY_UUID).fileLastPreset().apply()
             }
             route = null
         }
 
-    /** Shared by the phone and car screens, because WiiM Radio stations report no name. */
+    /**
+     * Shared by the phone and car screens, because WiiM Radio stations report no name. Each WiiM keeps
+     * its own, so using the home WiiM doesn't make the car start again at preset 1.
+     */
     var lastPreset: Int?
+        // The shared key is only used until the device's UUID is known, so it is the newer value.
         get() = prefs.getInt(KEY_LAST_PRESET, 0).takeIf { it > 0 }
+            ?: prefs.getString(KEY_UUID, null)?.let { prefs.getInt(presetKey(it), 0) }?.takeIf { it > 0 }
         set(value) {
-            if (value != lastPreset) prefs.edit().putInt(KEY_LAST_PRESET, value ?: 0).apply()
+            if (value == lastPreset) return
+            val uuid = prefs.getString(KEY_UUID, null)
+            prefs.edit().apply {
+                if (uuid == null) {
+                    putInt(KEY_LAST_PRESET, value ?: 0)
+                } else {
+                    putInt(presetKey(uuid), value ?: 0)
+                    remove(KEY_LAST_PRESET)
+                }
+            }.apply()
         }
+
+    /** Before switching to another WiiM, stores the last preset under the WiiM it belongs to. */
+    private fun SharedPreferences.Editor.fileLastPreset(): SharedPreferences.Editor {
+        val uuid = prefs.getString(KEY_UUID, null)
+        val number = prefs.getInt(KEY_LAST_PRESET, 0)
+        if (uuid != null && number > 0) putInt(presetKey(uuid), number)
+        return remove(KEY_LAST_PRESET)
+    }
 
     override fun get(command: String): String {
         val startedHost = host
@@ -62,7 +85,27 @@ class WiimConnection(context: Context) : WiimTransport {
             fetch(command)
         }
         discoveryDelay = DISCOVERY_INTERVAL_MS
+        isRefused = false
+        lastFailureText = ""
         return body
+    }
+
+    /** True when a device at the saved IP actively rejected the connection on any route. */
+    @Volatile var isRefused = false
+        private set
+    private var lastFailureText = ""
+    private var lastFailureLog = 0L
+
+    /** Logs each route's reason when it changes, and otherwise every 30 s to keep the log small. */
+    private fun recordFailures(failures: List<Pair<String, String>>) {
+        isRefused = failures.any { it.second == FAILURE_REFUSED }
+        val text = failures.joinToString { "${it.first}: ${it.second}" }
+        val now = SystemClock.elapsedRealtime()
+        if (text != lastFailureText || now - lastFailureLog > FAILURE_LOG_INTERVAL_MS) {
+            lastFailureText = text
+            lastFailureLog = now
+            DebugLog.log("route", "$host failed on $text")
+        }
     }
 
     /** The WiiM gets a new IP on the car hotspot, so look for the same device by UUID. */
@@ -87,7 +130,7 @@ class WiimConnection(context: Context) : WiimTransport {
             prefs.edit().putString(KEY_HOST, ip).apply {
                 if (uuid != savedUuid) {
                     putString(KEY_UUID, uuid)
-                    remove(KEY_LAST_PRESET)
+                    fileLastPreset()
                     // Each known WiiM keeps its own certificate pin.
                     val pin = prefs.getString(pinKey(uuid), null)
                     if (pin != null) putString(KEY_PIN, pin) else remove(KEY_PIN)
@@ -105,11 +148,12 @@ class WiimConnection(context: Context) : WiimTransport {
 
     private fun learnDevice(network: Network?) {
         runCatching {
-            val uuid = prefs.getString(KEY_UUID, null)
+            val savedUuid = prefs.getString(KEY_UUID, null)
+            val uuid = savedUuid
                 ?: WiimApi.parseDevice(request(host, network, "getStatusEx", TIMEOUT_MS, pinned = true)).uuid
             if (uuid.isEmpty()) return
             val known = prefs.getStringSet(KEY_KNOWN, emptySet()).orEmpty()
-            if (uuid in known && prefs.contains(pinKey(uuid))) return
+            if (savedUuid != null && uuid in known && prefs.contains(pinKey(uuid))) return
             prefs.edit()
                 .putString(KEY_UUID, uuid)
                 .putStringSet(KEY_KNOWN, known + uuid)
@@ -140,6 +184,7 @@ class WiimConnection(context: Context) : WiimTransport {
             }
         }
         var failure: IOException? = null
+        val failures = mutableListOf<Pair<String, String>>()
         for (candidate in routes()) {
             try {
                 val body = request(host, candidate.network, command, TIMEOUT_MS, pinned = true)
@@ -149,8 +194,10 @@ class WiimConnection(context: Context) : WiimTransport {
                 return body
             } catch (e: IOException) {
                 failure = e
+                failures += candidate.label to connectionFailureLabel(e)
             }
         }
+        recordFailures(failures)
         throw failure ?: IOException("No network route available")
     }
 
@@ -164,7 +211,7 @@ class WiimConnection(context: Context) : WiimTransport {
                 val device = WiimApi.parseDevice(request(host, candidate.network, "getStatusEx", TIMEOUT_MS, pinned = true))
                 "OK ${(System.nanoTime() - started) / 1_000_000} ms, ${device.name}"
             } catch (e: Exception) {
-                "FAIL ${e.javaClass.simpleName}: ${e.message}"
+                "FAIL ${connectionFailureLabel(e)}: ${e.message}"
             }
             appendLine("${candidate.label}: $result")
         }
@@ -303,6 +350,7 @@ class WiimConnection(context: Context) : WiimTransport {
         @Volatile private var fastSearchUntil = 0L
 
         private fun pinKey(uuid: String) = "cert_pin_$uuid"
+        private fun presetKey(uuid: String) = "last_preset_$uuid"
 
         // Shared because the phone screen and the Android Auto service each have a connection.
         private val discoveryLock = ReentrantLock()
@@ -311,6 +359,7 @@ class WiimConnection(context: Context) : WiimTransport {
         @Volatile private var discoveryDelay = DISCOVERY_INTERVAL_MS
         private const val TIMEOUT_MS = 2500
         private const val READ_TIMEOUT_MS = 9000
+        private const val FAILURE_LOG_INTERVAL_MS = 30_000L
         private const val HTTPS_PORT = 443
         private const val SCAN_CONNECT_TIMEOUT_MS = 600
         private const val SCAN_THREADS = 32

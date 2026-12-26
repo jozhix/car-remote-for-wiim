@@ -98,6 +98,43 @@ class WiimApiTest {
     }
 
     @Test
+    fun stepsFromLastPresetWhenPlayingOneIsUnknown() {
+        val presets = (1..3).map { Preset(it, "Station $it", "newTuneIn", "") }
+
+        assertEquals(1, stepPresetIndex(presets, -1, 1, 1))
+        assertEquals(0, stepPresetIndex(presets, -1, 3, 1))
+        assertEquals(2, stepPresetIndex(presets, -1, 1, -1))
+        assertEquals(2, stepPresetIndex(presets, 1, 1, 1))
+        assertEquals(0, stepPresetIndex(presets, -1, null, 1))
+        assertEquals(-1, stepPresetIndex(emptyList(), -1, 1, 1))
+    }
+
+    /** From the car log of 2026-12-26: play from idle, then next, played preset 1 twice. */
+    @Test
+    fun nextAfterPlayFromIdleGoesToSecondPreset() {
+        val presets = (1..3).map { Preset(it, "Station $it", "WiiMRadio", "") }
+        val playing = WiimApi.parseStatus("""{"status":"play","vendor":"WiiMRadio"}""")
+        val blank = TrackMeta("", "", "", "", "", "", "")
+
+        val started = startPreset(presets, null)
+        assertEquals(1, started)
+        assertEquals(1, stepPresetIndex(presets, matchPresetIndex(presets, playing, blank, started), started, 1))
+        assertEquals(3, startPreset(presets, 3))
+        assertEquals(1, startPreset(presets, 9))
+        assertEquals(null, startPreset(emptyList(), null))
+    }
+
+    @Test
+    fun keepsPresetListWhenOnlyArtworkChanges() {
+        val presets = listOf(Preset(1, "Radio Paradise", "RadioParadise", "a"), Preset(2, "XO FM", "newTuneIn", "b"))
+
+        assertEquals(presets, stablePresets(presets, emptyList()))
+        assertEquals(presets, stablePresets(presets, presets.map { it.copy(artUrl = "new") }))
+        assertEquals(1, stablePresets(presets, presets.take(1)).size)
+        assertEquals(presets, stablePresets(emptyList(), presets))
+    }
+
+    @Test
     fun debugLogsExpireAfterThreeDays() {
         val now = java.util.GregorianCalendar(2026, java.util.Calendar.NOVEMBER, 23, 12, 0).time
         assertFalse(DebugLog.isExpired("debug-2026-11-23.log", now))

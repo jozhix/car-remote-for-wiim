@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The first next/previous press steps from the last played preset, instead of starting again at preset 1.
+- The last played preset is remembered separately for each WiiM, so using one at home no longer resets the car.
+- The Android Auto queue should no longer scroll back during playback. Not yet confirmed in a car.
+- Shared debug logs now show the installed app version.
+
+### New
+
+- When the WiiM can't be reached, the car and phone screens now say whether to replug its power.
+- The debug log records why the connection failed on each network route.
+- `tools/phone-update.ps1` saves the phone's debug log, runs the tests, builds and installs the debug app.
+
 ## v0.2.0
 
 ### New
