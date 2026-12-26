@@ -61,7 +61,8 @@ Android Auto to the car's head unit. It is not sent to the WiiM and is not part 
 - **Some stations may stall over mobile data.** In testing, a few radio presets stayed in loading while others
   started normally. The cause is still unknown.
 - **Android only.** CarPlay and iPhone are not supported.
-- **The Android Auto queue can still jump.** It can return to the top after about 2 seconds during playback.
+- **The Android Auto queue may still jump.** Earlier versions returned to the top after about 2 seconds during
+  playback. v0.2.1 includes a fix that is not yet confirmed in a car.
 - **Starting the car can switch it from FM to Android Auto audio** when the WiiM is on, so the steering wheel works.
 - **Lightly tested.** It has only been used on the setup below.
 
